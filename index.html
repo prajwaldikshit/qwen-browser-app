@@ -1,0 +1,1541 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Qwen 3.5 2B - In-Browser VLM</title>
+  <meta name="description"
+    content="Run Qwen 3.5 2B vision-language model entirely in your browser. Text chat + image understanding - no server, no API keys." />
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+    :root {
+      --bg: #0f0f13;
+      --surface: #1a1a22;
+      --surface2: #22222e;
+      --border: #2a2a38;
+      --text: #e8e8ed;
+      --text-muted: #6e6e82;
+      --accent: #6c5ce7;
+      --accent-glow: rgba(108, 92, 231, 0.25);
+      --green: #00c853;
+      --green-bg: rgba(0, 200, 83, 0.08);
+      --green-border: rgba(0, 200, 83, 0.2);
+      --amber: #ffab00;
+      --amber-bg: rgba(255, 171, 0, 0.08);
+      --amber-border: rgba(255, 171, 0, 0.2);
+      --red: #ff5252;
+      --bubble-user: linear-gradient(135deg, #6c5ce7, #a855f7);
+      --bubble-ai: #1a1a22;
+      --radius: 16px;
+      --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* -- Loading overlay -- */
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      z-index: 100;
+      padding: 40px;
+    }
+
+    .load-label {
+      font-size: 11px;
+      letter-spacing: .2em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .load-title {
+      font-size: 32px;
+      font-weight: 700;
+      color: var(--text);
+      text-align: center;
+      background: linear-gradient(135deg, #e8e8ed 30%, #6c5ce7);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .load-sub {
+      font-size: 13px;
+      color: var(--text-muted);
+      text-align: center;
+      max-width: 420px;
+      line-height: 1.7;
+    }
+
+    .prog-wrap {
+      width: min(440px, 90vw);
+      height: 4px;
+      background: var(--surface2);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .prog-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #6c5ce7, #a855f7);
+      border-radius: 4px;
+      width: 0%;
+      transition: width .3s ease;
+      box-shadow: 0 0 12px var(--accent-glow);
+    }
+
+    .prog-text {
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      min-height: 18px;
+    }
+
+    .cache-tag {
+      font-size: 11px;
+      padding: 4px 14px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      background: var(--surface);
+      font-weight: 500;
+    }
+
+    .cache-tag.hit {
+      color: var(--green);
+      border-color: var(--green-border);
+      background: var(--green-bg);
+    }
+
+    .backend-tag {
+      font-size: 11px;
+      padding: 4px 14px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      background: var(--surface);
+      font-weight: 500;
+    }
+
+    .backend-tag.webgpu {
+      color: #00e676;
+      border-color: rgba(0, 230, 118, 0.3);
+      background: rgba(0, 230, 118, 0.08);
+    }
+
+    .backend-tag.wasm {
+      color: var(--amber);
+      border-color: var(--amber-border);
+      background: var(--amber-bg);
+    }
+
+    /* -- Main layout -- */
+    .page {
+      width: 100%;
+      max-width: 720px;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      padding: 0 16px;
+    }
+
+    /* -- Header -- */
+    .header {
+      padding: 28px 0 16px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .header-label {
+      font-size: 10px;
+      letter-spacing: .2em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    .header-title {
+      font-size: clamp(22px, 4vw, 32px);
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .header-sub {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.65;
+      max-width: 440px;
+      margin: 0 auto;
+    }
+
+    /* -- Stats bar -- */
+    .stats-bar {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      padding: 8px 0 12px;
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      min-height: 32px;
+    }
+
+    .stat {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* -- Chat area -- */
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 8px 0 16px;
+      scroll-behavior: smooth;
+    }
+
+    #chat::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    #chat::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    #chat::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 2px;
+    }
+
+    /* Empty */
+    #empty {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      font-size: 13px;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    #empty svg {
+      opacity: 0.3;
+    }
+
+    /* Messages */
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      animation: fadeIn .3s ease;
+    }
+
+    .msg.user {
+      align-items: flex-end;
+    }
+
+    .msg.assistant {
+      align-items: flex-start;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+
+      to {
+        opacity: 1;
+        transform: none;
+      }
+    }
+
+    .bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      font-size: 14px;
+      line-height: 1.7;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-width: 85%;
+    }
+
+    .msg.user .bubble {
+      background: var(--bubble-user);
+      color: #ffffff;
+      border-radius: var(--radius) var(--radius) 4px var(--radius);
+      box-shadow: 0 4px 16px var(--accent-glow);
+    }
+
+    .msg.assistant .bubble {
+      background: var(--bubble-ai);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius) var(--radius) var(--radius) 4px;
+    }
+
+    .msg-img {
+      max-width: 240px;
+      max-height: 180px;
+      border-radius: 10px;
+      display: block;
+      margin-bottom: 8px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }
+
+    .cursor {
+      display: inline-block;
+      width: 2px;
+      height: 14px;
+      background: var(--accent);
+      margin-left: 2px;
+      vertical-align: middle;
+      animation: blink .9s steps(1) infinite;
+    }
+
+    @keyframes blink {
+
+      0%,
+      100% {
+        opacity: 1
+      }
+
+      50% {
+        opacity: 0
+      }
+    }
+
+    /* -- Input area -- */
+    .input-wrap {
+      padding: 12px 0 20px;
+      flex-shrink: 0;
+    }
+
+    .input-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 8px 8px 8px 12px;
+      transition: border-color .2s, box-shadow .2s;
+    }
+
+    .input-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    /* Image preview */
+    #img-preview-wrap {
+      display: flex;
+      gap: 6px;
+      padding: 0 12px 8px;
+      flex-wrap: wrap;
+    }
+
+    .thumb-wrap {
+      position: relative;
+    }
+
+    .thumb-wrap img {
+      width: 60px;
+      height: 46px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+
+    .thumb-remove {
+      position: absolute;
+      top: -5px;
+      right: -5px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--red);
+      border: 2px solid var(--bg);
+      color: white;
+      font-size: 9px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+    }
+
+    .img-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: color .15s, background .15s;
+    }
+
+    .img-btn:hover {
+      color: var(--accent);
+      background: var(--surface2);
+    }
+
+    .img-btn input {
+      display: none;
+    }
+
+    .input-box textarea {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      outline: none;
+      resize: none;
+      min-height: 36px;
+      max-height: 120px;
+      line-height: 1.5;
+      padding: 6px 0;
+    }
+
+    .input-box textarea::placeholder {
+      color: var(--text-muted);
+    }
+
+    .send-btn {
+      width: 40px;
+      height: 36px;
+      background: var(--accent);
+      color: white;
+      border: none;
+      border-radius: 10px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: opacity .15s, transform .1s, box-shadow .2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 8px var(--accent-glow);
+    }
+
+    .send-btn:hover {
+      opacity: .9;
+      transform: scale(1.03);
+    }
+
+    .send-btn:disabled {
+      opacity: .3;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+
+    /* Clear button */
+    .clear-btn {
+      font-size: 11px;
+      color: var(--text-muted);
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 12px;
+      cursor: pointer;
+      transition: all .15s;
+      font-family: var(--font);
+    }
+
+    .clear-btn:hover {
+      color: var(--red);
+      border-color: var(--red);
+    }
+
+    /* Status dot */
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--border);
+      display: inline-block;
+      transition: background .3s, box-shadow .3s;
+    }
+
+    .dot.live {
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    /* === Pipeline status === */
+    .pipeline-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-start;
+      padding: 4px 0;
+    }
+
+    .pipeline-step {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding: 5px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      transition: all .25s ease;
+    }
+
+    .pipeline-step .step-icon {
+      width: 14px;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .pipeline-step.active .step-icon::after {
+      content: '';
+      display: block;
+      width: 10px;
+      height: 10px;
+      border: 2px solid var(--accent);
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+
+    .pipeline-step.done {
+      color: var(--green);
+      border-color: var(--green-border);
+      background: var(--green-bg);
+    }
+
+    .pipeline-step.done .step-icon::after {
+      content: '\2713';
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--green);
+    }
+
+    .pipeline-step.warn {
+      color: var(--amber);
+      border-color: var(--amber-border);
+      background: var(--amber-bg);
+    }
+
+    .pipeline-step.warn .step-icon::after {
+      content: '!';
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--amber);
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    /* === OCR text preview === */
+    .ocr-preview {
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      max-width: 85%;
+      margin-top: 2px;
+    }
+
+    .ocr-preview summary {
+      font-weight: 600;
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ocr-preview summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .ocr-preview summary::before {
+      content: '\25B6';
+      font-size: 8px;
+      transition: transform .2s;
+    }
+
+    .ocr-preview[open] summary::before {
+      transform: rotate(90deg);
+    }
+
+    .ocr-preview pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin-top: 8px;
+      font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;
+      font-size: 11px;
+      line-height: 1.6;
+      max-height: 180px;
+      overflow-y: auto;
+      color: var(--text);
+      padding: 8px;
+      background: var(--surface2);
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    /* Toast notification */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(100px);
+      background: var(--surface2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 20px;
+      font-size: 13px;
+      z-index: 200;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+      transition: transform .3s ease;
+    }
+
+    .toast.show {
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- Loading -->
+  <div id="loading" data-testid="loading-overlay">
+    <div class="load-label">In-Browser VLM</div>
+    <div class="load-title">Qwen 3.5 2B</div>
+    <div id="backend-tag" class="backend-tag">Detecting backend...</div>
+    <div id="cache-tag" class="cache-tag">Checking cache...</div>
+    <div class="load-sub" id="load-msg">Loading model into browser...</div>
+    <div class="prog-wrap">
+      <div class="prog-fill" id="prog"></div>
+    </div>
+    <div class="prog-text" id="prog-text"></div>
+  </div>
+
+  <!-- App -->
+  <div class="page">
+
+    <div class="header">
+      <div class="header-label" id="header-label">In-Browser VLM</div>
+      <div class="header-title">
+        <span class="dot" id="dot"></span>Qwen 3.5 2B
+        <button class="clear-btn" id="clear-btn" onclick="clearChat()" title="Clear conversation">Clear</button>
+      </div>
+      <div class="header-sub">
+        Run Qwen 3.5 vision-language model entirely in your browser.
+        Text chat + image understanding — no server, no API keys.
+      </div>
+    </div>
+
+    <div class="stats-bar" id="stats-bar" style="visibility:hidden">
+      <span class="stat" id="stat-tps" data-testid="stat-tps">— tok/s</span>
+      <span class="stat" id="stat-tok" data-testid="stat-tok">— tokens</span>
+      <span class="stat" id="stat-time" data-testid="stat-time">— s</span>
+    </div>
+
+    <div id="chat" data-testid="chat-area">
+      <div id="empty">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+        Model loading...
+      </div>
+    </div>
+
+    <div class="input-wrap">
+      <div id="img-preview-wrap" data-testid="img-preview-wrap"></div>
+      <div class="input-box" data-testid="input-box">
+        <label class="img-btn" title="Attach image" data-testid="img-attach-btn">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
+          <input type="file" id="img-input" accept="image/*" onchange="handleImg(event)" data-testid="img-file-input" />
+        </label>
+        <textarea id="prompt" data-testid="prompt-textarea"
+          placeholder="Type a message... (paste or attach image for vision)" rows="1" oninput="ar(this)"
+          onkeydown="hk(event)"></textarea>
+        <button class="send-btn" id="send-btn" data-testid="send-btn" onclick="send()" disabled title="Send">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13" />
+            <polygon points="22 2 15 22 11 13 2 9 22 2" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <!-- Tesseract.js v5 for OCR pipeline -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <!-- ========== WORKER CODE (inline blob) ========== -->
+  <script id="worker-code" type="text/js-worker">
+// This code runs in a Web Worker — separate thread, no UI freezing
+import {
+  AutoProcessor,
+  Qwen3_5ForConditionalGeneration,
+  TextStreamer,
+  RawImage,
+} from 'https://esm.sh/@huggingface/transformers@next';
+
+let processor = null;
+let model = null;
+
+// Listen for messages from main thread
+self.onmessage = async (e) => {
+  const { type, data } = e.data;
+
+  if (type === 'load') {
+    try {
+      const { modelId, device, dtypeConfig } = data;
+
+      self.postMessage({ type: 'status', text: 'Loading processor...' });
+
+      processor = await AutoProcessor.from_pretrained(modelId);
+      self.postMessage({ type: 'progress', pct: 8, label: 'Processor ready' });
+
+      self.postMessage({ type: 'status', text: 'Loading model (' + device.toUpperCase() + ')...' });
+
+      model = await Qwen3_5ForConditionalGeneration.from_pretrained(modelId, {
+        dtype: dtypeConfig,
+        device: device,
+        progress_callback(info) {
+          if (info.status === 'progress' && info.progress != null) {
+            const pct = 8 + (info.progress * 0.9);
+            const fileName = info.file ? info.file.split('/').pop() : '';
+            self.postMessage({
+              type: 'progress',
+              pct,
+              label: fileName + ' — ' + Math.round(info.progress) + '%',
+            });
+          }
+          if (info.status === 'ready') {
+            self.postMessage({ type: 'progress', pct: 100, label: 'Ready' });
+          }
+        },
+      });
+
+      self.postMessage({ type: 'loaded', device });
+    } catch (err) {
+      self.postMessage({ type: 'error', message: err.message, stack: err.stack });
+    }
+  }
+
+  if (type === 'generate') {
+    try {
+      const { conversation, imageBuffer, useVision } = data;
+
+      const promptText = processor.apply_chat_template(conversation, {
+        tokenize: false,
+        add_generation_prompt: true,
+        enable_thinking: false,
+      });
+
+      let inputs;
+      if (imageBuffer && useVision) {
+        const blob = new Blob([imageBuffer], { type: 'image/jpeg' });
+        const rawImg = await RawImage.fromBlob(blob);
+        inputs = await processor(promptText, [rawImg], { return_tensors: 'pt' });
+      } else {
+        inputs = await processor(promptText, null, { return_tensors: 'pt' });
+      }
+
+      const streamer = new TextStreamer(processor.tokenizer, {
+        skip_prompt: true,
+        skip_special_tokens: true,
+        callback_function: (token) => {
+          self.postMessage({ type: 'token', text: token });
+        },
+      });
+
+      await model.generate({
+        ...inputs,
+        max_new_tokens: 2048,
+        do_sample: true,
+        temperature: 0.6,
+        top_p: 0.95,
+        top_k: 20,
+        repetition_penalty: 1.1,
+        streamer,
+      });
+
+      self.postMessage({ type: 'done' });
+    } catch (err) {
+      self.postMessage({ type: 'error', message: err.message, stack: err.stack });
+    }
+  }
+};
+</script>
+
+  <!-- ========== MAIN THREAD ========== -->
+  <script type="module">
+
+    // == Config ==
+    const MODEL_ID = 'onnx-community/Qwen3.5-2B-ONNX';
+
+    const SYSTEM = 'You are a helpful coding assistant. Rules: 1) Give the final answer directly, never show reasoning or thinking steps. 2) For code: write complete, runnable, well-formatted code with proper output formatting (e.g. use f-strings like f\"{n} x {i} = {n*i}\"). 3) Always finish your response completely. 4) Use line breaks between sections. 5) Be concise but complete.';
+
+    // == State ==
+    let ready = false, busy = false;
+    let pendingB64 = null;
+    let pendingImgBuffer = null;
+    let messages = [];
+    let worker = null;
+    let activeDevice = 'unknown';
+
+    // OCR state
+    let ocrWorker = null;
+    let ocrInitialized = false;
+
+    // == DOM ==
+    const chat = document.getElementById('chat');
+    const sbtn = document.getElementById('send-btn');
+    const progEl = document.getElementById('prog');
+    const progTxt = document.getElementById('prog-text');
+    const loadMsg = document.getElementById('load-msg');
+    const toast = document.getElementById('toast');
+
+    function setProgress(pct, label) {
+      progEl.style.width = Math.min(100, pct) + '%';
+      if (label) progTxt.textContent = label;
+    }
+
+    function showToast(msg, dur = 3000) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), dur);
+    }
+
+    function escHtml(s) {
+      const d = document.createElement('div');
+      d.textContent = s;
+      return d.innerHTML;
+    }
+
+    // == Detect WebGPU ==
+    async function detectBackend() {
+      const backendTag = document.getElementById('backend-tag');
+      try {
+        if (!navigator.gpu) throw new Error('WebGPU API not found');
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No GPU adapter');
+        const info = await adapter.requestAdapterInfo?.() || {};
+        backendTag.textContent = '⚡ WebGPU — ' + (info.description || info.device || 'GPU detected');
+        backendTag.classList.add('webgpu');
+        return 'webgpu';
+      } catch (err) {
+        console.warn('WebGPU not available:', err.message, '— falling back to WASM');
+        backendTag.textContent = '🔧 WASM (CPU) — WebGPU not available';
+        backendTag.classList.add('wasm');
+        return 'wasm';
+      }
+    }
+
+    // == Get dtype config for chosen backend ==
+    function getDtypeConfig(device) {
+      if (device === 'webgpu') {
+        return {
+          embed_tokens: 'q4f16',
+          vision_encoder: 'q4f16',
+          decoder_model_merged: 'q4f16',
+        };
+      }
+      // WASM fallback
+      return {
+        embed_tokens: 'fp16',
+        vision_encoder: 'fp16',
+        decoder_model_merged: 'q4',
+      };
+    }
+
+    // == OCR Pipeline ==
+    async function getOCRWorker() {
+      if (ocrWorker) return ocrWorker;
+      ocrWorker = await window.Tesseract.createWorker('eng+hin+mar', 1, {
+        logger: (info) => {
+          if (info.status === 'loading language traineddata' && info.progress != null) {
+            const pipeEl = document.querySelector('.pipeline-wrap .ocr-init-status');
+            if (pipeEl) {
+              pipeEl.querySelector('span:last-child').textContent =
+                'Downloading OCR data... ' + Math.round(info.progress * 100) + '%';
+            }
+          }
+        },
+      });
+      ocrInitialized = true;
+      return ocrWorker;
+    }
+
+    async function runOCR(dataUrl) {
+      const w = await getOCRWorker();
+      const { data } = await w.recognize(dataUrl);
+      return { text: data.text.trim(), confidence: data.confidence };
+    }
+
+    // == Pipeline UI Helpers ==
+    function createPipelineWrap() {
+      const div = document.createElement('div');
+      div.className = 'pipeline-wrap';
+      return div;
+    }
+
+    function addStep(container, id, text, status) {
+      const step = document.createElement('div');
+      step.className = 'pipeline-step ' + status;
+      step.id = 'step-' + id;
+      step.innerHTML = '<span class="step-icon"></span><span>' + escHtml(text) + '</span>';
+      container.appendChild(step);
+      return step;
+    }
+
+    function updateStep(container, id, text, status) {
+      const step = container.querySelector('#step-' + id);
+      if (!step) return;
+      step.className = 'pipeline-step ' + status;
+      step.querySelector('span:last-child').textContent = text;
+    }
+
+    function addOCRPreview(container, text) {
+      const details = document.createElement('details');
+      details.className = 'ocr-preview';
+      details.innerHTML =
+        '<summary>Extracted Text (OCR)</summary>' +
+        '<pre>' + escHtml(text) + '</pre>';
+      container.appendChild(details);
+    }
+
+    // == Check cache (Transformers.js uses Cache API) ==
+    async function isCached() {
+      try {
+        const cacheNames = await caches.keys();
+        return cacheNames.some(n => n.includes('transformers'));
+      } catch { return false; }
+    }
+
+    // == Create Worker from inline script ==
+    function createInferenceWorker() {
+      const code = document.getElementById('worker-code').textContent;
+      const blob = new Blob([code], { type: 'text/javascript' });
+      const url = URL.createObjectURL(blob);
+      return new Worker(url, { type: 'module' });
+    }
+
+    // == Load model via worker ==
+    async function init() {
+      // Detect backend
+      activeDevice = await detectBackend();
+      const dtypeConfig = getDtypeConfig(activeDevice);
+
+      const cached = await isCached();
+      const tag = document.getElementById('cache-tag');
+
+      if (cached) {
+        tag.textContent = '✓ Loading from cache';
+        tag.classList.add('hit');
+        loadMsg.textContent = 'Loading from browser cache...';
+      } else {
+        tag.textContent = 'First run — downloading model files (~2 GB)';
+        loadMsg.textContent = 'Downloading model from Hugging Face. Will be cached for instant future loads.';
+      }
+
+      setProgress(3, 'Starting worker...');
+
+      worker = createInferenceWorker();
+
+      worker.onmessage = (e) => {
+        const { type } = e.data;
+
+        if (type === 'progress') {
+          setProgress(e.data.pct, e.data.label);
+        }
+
+        if (type === 'status') {
+          loadMsg.textContent = e.data.text;
+        }
+
+        if (type === 'loaded') {
+          activeDevice = e.data.device || activeDevice;
+          setProgress(100, 'Ready');
+          const ld = document.getElementById('loading');
+          ld.style.transition = 'opacity .4s';
+          ld.style.opacity = '0';
+          setTimeout(() => ld.style.display = 'none', 400);
+
+          document.getElementById('dot').classList.add('live');
+
+          const backendLabel = activeDevice === 'webgpu' ? 'WebGPU' : 'WASM';
+          document.getElementById('header-label').textContent =
+            'In-Browser VLM · ' + backendLabel + ' · 2B';
+
+          document.getElementById('empty').innerHTML =
+            '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
+            'Send a message or attach an image to begin.';
+          document.getElementById('stats-bar').style.visibility = 'visible';
+          sbtn.disabled = false;
+          ready = true;
+
+          // Restore history
+          restoreHistory();
+        }
+
+        if (type === 'error') {
+          console.error('Worker error:', e.data.message, e.data.stack);
+
+          // If WebGPU failed, try WASM fallback
+          if (activeDevice === 'webgpu' && !ready) {
+            console.warn('WebGPU loading failed, falling back to WASM...');
+            loadMsg.textContent = 'WebGPU failed — falling back to CPU (WASM)...';
+            const backendTag = document.getElementById('backend-tag');
+            backendTag.textContent = '🔧 Fallback: WASM (CPU)';
+            backendTag.className = 'backend-tag wasm';
+            activeDevice = 'wasm';
+
+            // Terminate old worker, create new one
+            worker.terminate();
+            worker = createInferenceWorker();
+            setupWorkerHandlers();
+            const wasmDtype = getDtypeConfig('wasm');
+            worker.postMessage({ type: 'load', data: { modelId: MODEL_ID, device: 'wasm', dtypeConfig: wasmDtype } });
+            return;
+          }
+
+          loadMsg.textContent = 'Error: ' + e.data.message;
+          progTxt.textContent = 'Failed to load';
+        }
+      };
+
+      worker.onerror = (err) => {
+        console.error('Worker creation error:', err);
+        loadMsg.textContent = 'Worker failed — falling back to main thread';
+        initMainThread();
+      };
+
+      worker.postMessage({ type: 'load', data: { modelId: MODEL_ID, device: activeDevice, dtypeConfig } });
+    }
+
+    function setupWorkerHandlers() {
+      worker.onmessage = (e) => {
+        const { type } = e.data;
+
+        if (type === 'progress') setProgress(e.data.pct, e.data.label);
+        if (type === 'status') loadMsg.textContent = e.data.text;
+
+        if (type === 'loaded') {
+          activeDevice = e.data.device || activeDevice;
+          setProgress(100, 'Ready');
+          const ld = document.getElementById('loading');
+          ld.style.transition = 'opacity .4s';
+          ld.style.opacity = '0';
+          setTimeout(() => ld.style.display = 'none', 400);
+
+          document.getElementById('dot').classList.add('live');
+          const backendLabel = activeDevice === 'webgpu' ? 'WebGPU' : 'WASM';
+          document.getElementById('header-label').textContent =
+            'In-Browser VLM · ' + backendLabel + ' · 2B';
+          document.getElementById('empty').innerHTML =
+            '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
+            'Send a message or attach an image to begin.';
+          document.getElementById('stats-bar').style.visibility = 'visible';
+          sbtn.disabled = false;
+          ready = true;
+          restoreHistory();
+        }
+
+        if (type === 'error') {
+          loadMsg.textContent = 'Error: ' + e.data.message;
+          progTxt.textContent = 'Failed to load';
+          console.error('Worker error:', e.data.message, e.data.stack);
+        }
+      };
+
+      worker.onerror = (err) => {
+        console.error('Worker error:', err);
+        loadMsg.textContent = 'Worker failed';
+      };
+    }
+
+    // == Main-thread fallback (if worker fails entirely) ==
+    async function initMainThread() {
+      try {
+        const device = await detectBackend();
+        const dtypeConfig = getDtypeConfig(device);
+
+        const { AutoProcessor: AP, Qwen3_5ForConditionalGeneration: Q, TextStreamer: TS, RawImage: RI } =
+          await import('https://esm.sh/@huggingface/transformers@next');
+
+        const proc = await AP.from_pretrained(MODEL_ID);
+        setProgress(8, 'Processor ready');
+
+        const mdl = await Q.from_pretrained(MODEL_ID, {
+          dtype: dtypeConfig,
+          device: device,
+          progress_callback(info) {
+            if (info.status === 'progress' && info.progress != null) {
+              setProgress(8 + info.progress * 0.9,
+                (info.file ? info.file.split('/').pop() : '') + ' — ' + Math.round(info.progress) + '%');
+            }
+          },
+        });
+
+        // Expose for main-thread generate
+        window.__mtProc = proc;
+        window.__mtModel = mdl;
+        window.__mtStreamer = TS;
+        window.__mtRawImage = RI;
+        window.__mainThreadMode = true;
+        activeDevice = device;
+
+        setProgress(100, 'Ready');
+        const ld = document.getElementById('loading');
+        ld.style.transition = 'opacity .4s';
+        ld.style.opacity = '0';
+        setTimeout(() => ld.style.display = 'none', 400);
+
+        document.getElementById('dot').classList.add('live');
+        const backendLabel = device === 'webgpu' ? 'WebGPU' : 'WASM';
+        document.getElementById('header-label').textContent =
+          'In-Browser VLM · ' + backendLabel + ' · 2B';
+        document.getElementById('empty').innerHTML = 'Send a message or attach an image.';
+        document.getElementById('stats-bar').style.visibility = 'visible';
+        sbtn.disabled = false;
+        ready = true;
+        restoreHistory();
+      } catch (err) {
+        loadMsg.textContent = 'Error: ' + err.message;
+        console.error(err);
+      }
+    }
+
+    // == Conversation history ==
+    function saveHistory() {
+      try {
+        const saved = { messages, timestamp: Date.now() };
+        localStorage.setItem('qwen_chat_history', JSON.stringify(saved));
+      } catch (e) { console.warn('Failed to save history:', e); }
+    }
+
+    function restoreHistory() {
+      try {
+        const raw = localStorage.getItem('qwen_chat_history');
+        if (!raw) return;
+        const { messages: saved } = JSON.parse(raw);
+        if (!saved || !saved.length) return;
+
+        document.getElementById('empty')?.remove();
+        messages = saved;
+
+        for (const m of messages) {
+          const div = document.createElement('div');
+          div.className = 'msg ' + m.role;
+          let html = '<div class="bubble">';
+          if (m.imageDataUrl) html += '<img class="msg-img" src="' + m.imageDataUrl + '"/>';
+          html += escHtml(m.content) + '</div>';
+          div.innerHTML = html;
+          chat.appendChild(div);
+        }
+        chat.scrollTop = chat.scrollHeight;
+        showToast('Previous conversation restored');
+      } catch (e) { console.warn('Failed to restore history:', e); }
+    }
+
+    // == Clear chat ==
+    window.clearChat = () => {
+      messages = [];
+      localStorage.removeItem('qwen_chat_history');
+      chat.innerHTML =
+        '<div id="empty">' +
+        '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>' +
+        'Send a message or attach an image to begin.' +
+        '</div>';
+      showToast('Conversation cleared');
+    };
+
+    // == Image handling ==
+    window.handleImg = (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        pendingB64 = ev.target.result;
+
+        // Also store as ArrayBuffer for worker
+        const reader2 = new FileReader();
+        reader2.onload = ev2 => { pendingImgBuffer = ev2.target.result; };
+        reader2.readAsArrayBuffer(file);
+
+        const wrap = document.getElementById('img-preview-wrap');
+        wrap.innerHTML =
+          '<div class="thumb-wrap">' +
+          '<img src="' + ev.target.result + '"/>' +
+          '<button class="thumb-remove" onclick="removeImg()" data-testid="remove-img-btn">✕</button>' +
+          '</div>';
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    };
+
+    window.removeImg = () => {
+      pendingB64 = null;
+      pendingImgBuffer = null;
+      document.getElementById('img-preview-wrap').innerHTML = '';
+    };
+
+    // == Input helpers ==
+    window.ar = ta => {
+      ta.style.height = 'auto';
+      ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
+    };
+
+    window.hk = e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    };
+
+    // == Send ==
+    window.send = async () => {
+      if (busy || !ready) return;
+      const ta = document.getElementById('prompt');
+      const text = ta.value.trim();
+      if (!text && !pendingB64) return;
+
+      document.getElementById('empty')?.remove();
+      busy = true; sbtn.disabled = true;
+
+      const imgDataUrl = pendingB64;
+      const imgBuffer = pendingImgBuffer;
+
+      // --- User bubble ---
+      const uDiv = document.createElement('div');
+      uDiv.className = 'msg user';
+      let userHtml = '<div class="bubble">';
+      if (imgDataUrl) userHtml += '<img class="msg-img" src="' + imgDataUrl + '"/>';
+      userHtml += escHtml(text || (imgDataUrl ? 'Describe this image.' : '')) + '</div>';
+      uDiv.innerHTML = userHtml;
+      chat.appendChild(uDiv);
+
+      ta.value = ''; ta.style.height = 'auto';
+      removeImg();
+      chat.scrollTop = chat.scrollHeight;
+
+      // --- OCR Pipeline (when image is present) ---
+      let ocrText = '';
+      let useVision = false;
+      let pipelineEl = null;
+
+      if (imgDataUrl) {
+        pipelineEl = createPipelineWrap();
+        chat.appendChild(pipelineEl);
+
+        if (typeof window.Tesseract !== 'undefined') {
+          const stepLabel = ocrInitialized
+            ? 'Extracting text from image...'
+            : 'Initializing OCR engine...';
+
+          const ocrStep = addStep(pipelineEl, 'ocr', stepLabel, 'active');
+          if (!ocrInitialized) ocrStep.classList.add('ocr-init-status');
+          chat.scrollTop = chat.scrollHeight;
+
+          try {
+            const result = await runOCR(imgDataUrl);
+            ocrText = result.text;
+            const conf = Math.round(result.confidence);
+
+            if (ocrText.length > 20 && conf >= 55) {
+              updateStep(pipelineEl, 'ocr',
+                'OCR complete — ' + ocrText.length + ' chars (' + conf + '% confidence)', 'done');
+              addOCRPreview(pipelineEl, ocrText);
+              useVision = false;
+            } else if (ocrText.length > 20 && conf >= 35) {
+              updateStep(pipelineEl, 'ocr',
+                'Low OCR confidence (' + conf + '%) — using vision + OCR together', 'warn');
+              addOCRPreview(pipelineEl, ocrText);
+              // Use vision mode but also pass OCR text as context
+              useVision = true;
+            } else {
+              updateStep(pipelineEl, 'ocr', 'Minimal text detected — using vision mode', 'warn');
+              useVision = true;
+              ocrText = ''; // discard garbage OCR
+            }
+          } catch (err) {
+            console.error('OCR error:', err);
+            updateStep(pipelineEl, 'ocr', 'OCR failed — using vision mode', 'warn');
+            useVision = true;
+          }
+        } else {
+          pipelineEl = createPipelineWrap();
+          chat.appendChild(pipelineEl);
+          addStep(pipelineEl, 'ocr', 'OCR not loaded — using vision mode', 'warn');
+          useVision = true;
+        }
+
+        addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      // --- Build messages ---
+      const userContent = (() => {
+        if (imgDataUrl && ocrText.length > 20 && !useVision) {
+          // High confidence OCR — pass full text
+          const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
+          return '[Text extracted from uploaded image via OCR]:\n' + ocrText + '\n\n[User request]: ' + req;
+        }
+        if (imgDataUrl && ocrText.length > 20 && useVision) {
+          // Low confidence OCR + vision — pass both
+          const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
+          return '[OCR text (low confidence, verify with image)]:\n' + ocrText + '\n\n[User request]: ' + req;
+        }
+        return text || 'Describe this image in detail.';
+      })();
+
+      messages.push({ role: 'user', content: userContent, imageDataUrl: imgDataUrl || undefined });
+
+      const conversation = messages.map((m, i) => {
+        if (i === messages.length - 1 && m.role === 'user' && imgDataUrl && useVision) {
+          return { role: 'user', content: [{ type: 'image' }, { type: 'text', text: m.content }] };
+        }
+        return { role: m.role, content: m.content };
+      });
+
+      const full = [{ role: 'system', content: SYSTEM }, ...conversation];
+
+      // --- Assistant bubble ---
+      const aDiv = document.createElement('div');
+      aDiv.className = 'msg assistant';
+      const bub = document.createElement('div');
+      bub.className = 'bubble';
+      const cur = document.createElement('span');
+      cur.className = 'cursor';
+      bub.appendChild(cur);
+      aDiv.appendChild(bub);
+      chat.appendChild(aDiv);
+      chat.scrollTop = chat.scrollHeight;
+
+      let fullText = '', rawText = '', toks = 0, t0 = Date.now();
+      let inThink = false;
+
+      // Filter out <think>...</think> blocks from streamed tokens
+      function filterThinking(newToken) {
+        rawText += newToken;
+        // Check for opening <think> tag
+        if (rawText.includes('<think>') && !rawText.includes('</think>')) {
+          inThink = true;
+          return null; // suppress
+        }
+        // Check for closing </think> tag
+        if (inThink && rawText.includes('</think>')) {
+          inThink = false;
+          const afterThink = rawText.split('</think>').pop();
+          fullText = afterThink.trim();
+          return fullText;
+        }
+        if (inThink) return null; // still in thinking block
+        // No thinking tags - pass through
+        fullText += newToken;
+        return fullText;
+      }
+
+      // --- Generate via worker or main thread ---
+      if (window.__mainThreadMode) {
+        // Fallback: main thread generation
+        try {
+          const proc = window.__mtProc;
+          const mdl = window.__mtModel;
+          const TS = window.__mtStreamer;
+          const RI = window.__mtRawImage;
+
+          const promptText = proc.apply_chat_template(full, {
+            tokenize: false, add_generation_prompt: true, enable_thinking: false,
+          });
+
+          let inputs;
+          if (imgBuffer && useVision) {
+            const blob = new Blob([imgBuffer], { type: 'image/jpeg' });
+            const rawImg = await RI.fromBlob(blob);
+            inputs = await proc(promptText, [rawImg], { return_tensors: 'pt' });
+          } else {
+            inputs = await proc(promptText, null, { return_tensors: 'pt' });
+          }
+
+          const streamer = new TS(proc.tokenizer, {
+            skip_prompt: true, skip_special_tokens: true,
+            callback_function: token => {
+              toks++;
+              const display = filterThinking(token);
+              if (display !== null) {
+                bub.textContent = display;
+                bub.appendChild(cur);
+                chat.scrollTop = chat.scrollHeight;
+              }
+              updateStats(toks, t0);
+            },
+          });
+
+          await mdl.generate({
+            ...inputs,
+            max_new_tokens: 2048, do_sample: true,
+            temperature: 0.6, top_p: 0.95, top_k: 20,
+            repetition_penalty: 1.1,
+            streamer,
+          });
+
+          cur.remove();
+          if (pipelineEl) updateStep(pipelineEl, 'ai', 'AI processing complete', 'done');
+          finishGeneration(fullText, imgDataUrl);
+        } catch (err) {
+          cur.remove();
+          bub.textContent = 'Error: ' + err.message;
+          bub.style.color = 'var(--red)';
+          if (pipelineEl) updateStep(pipelineEl, 'ai', 'Processing failed', 'warn');
+          busy = false; sbtn.disabled = false;
+        }
+      } else {
+        // Worker-based generation
+        const genHandler = (e) => {
+          const { type: t } = e.data;
+
+          if (t === 'token') {
+            toks++;
+            const display = filterThinking(e.data.text);
+            if (display !== null) {
+              bub.textContent = display;
+              bub.appendChild(cur);
+              chat.scrollTop = chat.scrollHeight;
+            }
+            updateStats(toks, t0);
+          }
+
+          if (t === 'done') {
+            worker.removeEventListener('message', genHandler);
+            cur.remove();
+            if (pipelineEl) updateStep(pipelineEl, 'ai', 'AI processing complete', 'done');
+            finishGeneration(fullText, imgDataUrl);
+          }
+
+          if (t === 'error') {
+            worker.removeEventListener('message', genHandler);
+            cur.remove();
+            bub.textContent = 'Error: ' + e.data.message;
+            bub.style.color = 'var(--red)';
+            if (pipelineEl) updateStep(pipelineEl, 'ai', 'Processing failed', 'warn');
+            busy = false; sbtn.disabled = false;
+            console.error('Generation error:', e.data.message);
+          }
+        };
+
+        worker.addEventListener('message', genHandler);
+
+        const transferables = [];
+        let bufferToSend = null;
+        if (imgBuffer && useVision) {
+          bufferToSend = imgBuffer.slice(0); // copy so we can transfer
+          transferables.push(bufferToSend);
+        }
+
+        worker.postMessage({
+          type: 'generate',
+          data: {
+            conversation: full,
+            imageBuffer: bufferToSend,
+            useVision,
+          },
+        }, transferables);
+      }
+    };
+
+    function updateStats(toks, t0) {
+      const secs = (Date.now() - t0) / 1000;
+      document.getElementById('stat-tps').textContent = (toks / secs).toFixed(1) + ' tok/s';
+      document.getElementById('stat-tok').textContent = toks + ' tokens';
+      document.getElementById('stat-time').textContent = secs.toFixed(1) + 's';
+    }
+
+    function finishGeneration(text, imgDataUrl) {
+      messages.push({ role: 'assistant', content: text });
+      saveHistory();
+      busy = false;
+      sbtn.disabled = false;
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    // == Boot ==
+    init();
+  </script>
+</body>
+
+</html>
