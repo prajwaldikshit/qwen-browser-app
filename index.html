@@ -408,6 +408,47 @@
       font-weight: 700;
     }
 
+    .file-preview {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 12px;
+      color: var(--text);
+      max-width: 240px;
+    }
+
+    .file-preview .file-icon {
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+
+    .file-preview .file-info {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .file-preview .file-name {
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .file-preview .file-meta {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .file-preview .thumb-remove {
+      position: absolute;
+      top: -5px;
+      right: -5px;
+    }
+
     .img-btn {
       width: 34px;
       height: 34px;
@@ -722,7 +763,9 @@
             <circle cx="8.5" cy="8.5" r="1.5" />
             <polyline points="21 15 16 10 5 21" />
           </svg>
-          <input type="file" id="img-input" accept="image/*" onchange="handleImg(event)" data-testid="img-file-input" />
+          <input type="file" id="img-input"
+            accept="image/*,.pdf,application/pdf,.txt,.md,.org,.html,.htm,.xml,.csv,.tsv,.json,.yaml,.yml,.doc,.docx,.ppt,.pptx,.js,.py,.java,.ts,.tsx,.jsx,.c,.cpp,.h,.cs,.go,.rs,.rb,.php,.swift,.kt,.sh,.sql,.css,.scss,.toml,.ini,.cfg,.r,.lua"
+            onchange="handleFile(event)" data-testid="img-file-input" />
         </label>
         <textarea id="prompt" data-testid="prompt-textarea"
           placeholder="Type a message... (paste or attach image for vision)" rows="1" oninput="ar(this)"
@@ -744,6 +787,20 @@
 
   <!-- Tesseract.js v5 for OCR pipeline -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <!-- PDF.js for rendering PDF pages to images -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.min.mjs" type="module"></script>
+  <script type="module">
+    import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.min.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.worker.min.mjs';
+    window.pdfjsLib = pdfjsLib;
+  </script>
+
+  <!-- Mammoth.js for DOCX text extraction -->
+  <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+
+  <!-- JSZip for PPTX text extraction -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 
   <!-- ========== WORKER CODE (inline blob) ========== -->
   <script id="worker-code" type="text/js-worker">
@@ -856,6 +913,8 @@ self.onmessage = async (e) => {
     let ready = false, busy = false;
     let pendingB64 = null;
     let pendingImgBuffer = null;
+    let pendingFileText = null;
+    let pendingFileName = null;
     let messages = [];
     let worker = null;
     let activeDevice = 'unknown';
@@ -947,6 +1006,143 @@ self.onmessage = async (e) => {
       const w = await getOCRWorker();
       const { data } = await w.recognize(dataUrl);
       return { text: data.text.trim(), confidence: data.confidence };
+    }
+
+    // == File Category Detection ==
+    const TEXT_EXTENSIONS = new Set([
+      'txt', 'md', 'org', 'html', 'htm', 'xml', 'csv', 'tsv', 'json',
+      'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'log',
+      'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'java', 'c', 'cpp',
+      'h', 'hpp', 'cs', 'go', 'rs', 'rb', 'php', 'swift', 'kt', 'scala',
+      'sh', 'bash', 'zsh', 'fish', 'sql', 'r', 'lua', 'perl', 'pl',
+      'css', 'scss', 'less', 'sass', 'svg', 'makefile', 'dockerfile',
+      'gitignore', 'env', 'bat', 'ps1', 'vim', 'diff', 'patch',
+    ]);
+
+    const IMAGE_EXTENSIONS = new Set([
+      'jpg', 'jpeg', 'png', 'bmp', 'tiff', 'tif', 'heic', 'prn',
+      'webp', 'gif', 'ico',
+    ]);
+
+    function getFileCategory(file) {
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (file.type === 'application/pdf' || ext === 'pdf') return 'pdf';
+      if (file.type.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image';
+      if (ext === 'docx' || file.type.includes('wordprocessingml')) return 'docx';
+      if (ext === 'pptx' || file.type.includes('presentationml')) return 'pptx';
+      if (ext === 'doc' || ext === 'ppt') return 'unsupported';
+      if (TEXT_EXTENSIONS.has(ext) || file.type.startsWith('text/')) return 'text';
+      // Default: try as text
+      return 'text';
+    }
+
+    function getFileIcon(category) {
+      const icons = { text: '📄', pdf: '📑', docx: '📝', pptx: '📊', image: '🖼️' };
+      return icons[category] || '📎';
+    }
+
+    // == Text File Reader ==
+    function readTextFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = e => resolve(e.target.result);
+        reader.onerror = reject;
+        reader.readAsText(file, 'UTF-8');
+      });
+    }
+
+    // == DOCX Text Extraction (mammoth.js) ==
+    async function extractDocxText(file) {
+      const arrayBuffer = await file.arrayBuffer();
+      const result = await mammoth.extractRawText({ arrayBuffer });
+      return result.value.trim();
+    }
+
+    // == PPTX Text Extraction (JSZip) ==
+    async function extractPptxText(file) {
+      const arrayBuffer = await file.arrayBuffer();
+      const zip = await JSZip.loadAsync(arrayBuffer);
+      const slideTexts = [];
+      // Slides are in ppt/slides/slide1.xml, slide2.xml, etc.
+      const slideFiles = Object.keys(zip.files)
+        .filter(n => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
+        .sort((a, b) => {
+          const na = parseInt(a.match(/slide(\d+)/)[1]);
+          const nb = parseInt(b.match(/slide(\d+)/)[1]);
+          return na - nb;
+        });
+      for (const slidePath of slideFiles) {
+        const xml = await zip.files[slidePath].async('string');
+        // Extract all text from <a:t> tags
+        const texts = [];
+        xml.replace(/<a:t[^>]*>([^<]*)<\/a:t>/g, (_, t) => { texts.push(t); });
+        if (texts.length > 0) {
+          const slideNum = slidePath.match(/slide(\d+)/)[1];
+          slideTexts.push('--- Slide ' + slideNum + ' ---\n' + texts.join(' '));
+        }
+      }
+      return slideTexts.join('\n\n');
+    }
+
+    // == Multi-Page PDF Rendering + OCR ==
+    async function renderPDFPages(file, pipelineEl) {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const numPages = pdf.numPages;
+      let allOcrText = '';
+      let totalConf = 0;
+      let firstPageDataUrl = null;
+      let firstPageBuffer = null;
+
+      if (pipelineEl) {
+        updateStep(pipelineEl, 'ocr',
+          'Processing PDF — ' + numPages + ' page' + (numPages > 1 ? 's' : '') + '...', 'active');
+      }
+
+      for (let i = 1; i <= numPages; i++) {
+        const page = await pdf.getPage(i);
+        const scale = 2;
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const dataUrl = canvas.toDataURL('image/png');
+
+        if (i === 1) {
+          firstPageDataUrl = dataUrl;
+          const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+          firstPageBuffer = await blob.arrayBuffer();
+        }
+
+        // Run OCR on this page
+        if (typeof window.Tesseract !== 'undefined') {
+          try {
+            const result = await runOCR(dataUrl);
+            if (result.text.length > 5) {
+              allOcrText += (allOcrText ? '\n\n--- Page ' + i + ' ---\n' : '') + result.text;
+              totalConf += result.confidence;
+            }
+          } catch (e) {
+            console.warn('OCR failed on page ' + i + ':', e);
+          }
+        }
+
+        if (pipelineEl) {
+          updateStep(pipelineEl, 'ocr',
+            'Processing PDF — page ' + i + '/' + numPages + ' done', 'active');
+        }
+      }
+
+      const avgConf = numPages > 0 ? totalConf / numPages : 0;
+      return {
+        text: allOcrText.trim(),
+        confidence: avgConf,
+        firstPageDataUrl,
+        firstPageBuffer,
+        numPages,
+      };
     }
 
     // == Pipeline UI Helpers ==
@@ -1227,35 +1423,121 @@ self.onmessage = async (e) => {
       showToast('Conversation cleared');
     };
 
-    // == Image handling ==
-    window.handleImg = (e) => {
+    // == File handling ==
+    window.handleFile = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = ev => {
-        pendingB64 = ev.target.result;
-
-        // Also store as ArrayBuffer for worker
-        const reader2 = new FileReader();
-        reader2.onload = ev2 => { pendingImgBuffer = ev2.target.result; };
-        reader2.readAsArrayBuffer(file);
-
-        const wrap = document.getElementById('img-preview-wrap');
-        wrap.innerHTML =
-          '<div class="thumb-wrap">' +
-          '<img src="' + ev.target.result + '"/>' +
-          '<button class="thumb-remove" onclick="removeImg()" data-testid="remove-img-btn">✕</button>' +
-          '</div>';
-      };
-      reader.readAsDataURL(file);
       e.target.value = '';
+
+      const category = getFileCategory(file);
+      const wrap = document.getElementById('img-preview-wrap');
+
+      if (category === 'unsupported') {
+        const ext = file.name.split('.').pop();
+        showToast('.' + ext + ' files are not supported. Please use .docx or .pptx instead.', 4000);
+        return;
+      }
+
+      if (category === 'image') {
+        const reader = new FileReader();
+        reader.onload = ev => {
+          pendingB64 = ev.target.result;
+          const reader2 = new FileReader();
+          reader2.onload = ev2 => { pendingImgBuffer = ev2.target.result; };
+          reader2.readAsArrayBuffer(file);
+          wrap.innerHTML =
+            '<div class="thumb-wrap">' +
+            '<img src="' + ev.target.result + '"/>' +
+            '<button class="thumb-remove" onclick="removeFile()" data-testid="remove-img-btn">✕</button>' +
+            '</div>';
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+
+      // Show loading indicator for non-image files
+      const icon = getFileIcon(category);
+      wrap.innerHTML =
+        '<div class="file-preview">' +
+        '<span class="file-icon">' + icon + '</span>' +
+        '<div class="file-info"><div class="file-name">' + escHtml(file.name) + '</div>' +
+        '<div class="file-meta">Reading...</div></div>' +
+        '<button class="thumb-remove" onclick="removeFile()" data-testid="remove-img-btn">✕</button>' +
+        '</div>';
+
+      try {
+        if (category === 'pdf') {
+          // For PDF: store file reference, rendering happens during send()
+          // Just show first page preview
+          const arrayBuffer = await file.arrayBuffer();
+          const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+          const page = await pdf.getPage(1);
+          const viewport = page.getViewport({ scale: 1 });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const previewUrl = canvas.toDataURL('image/png');
+
+          pendingB64 = '__PDF__'; // marker
+          pendingImgBuffer = null;
+          pendingFileName = file.name;
+          // Store the file for multi-page processing during send()
+          window.__pendingPDFFile = file;
+
+          wrap.innerHTML =
+            '<div class="thumb-wrap">' +
+            '<img src="' + previewUrl + '"/>' +
+            '<button class="thumb-remove" onclick="removeFile()" data-testid="remove-img-btn">✕</button>' +
+            '</div>' +
+            '<div class="file-preview" style="border:none;background:none;padding:2px 0">' +
+            '<span class="file-icon">📑</span>' +
+            '<div class="file-info"><div class="file-name">' + escHtml(file.name) + '</div>' +
+            '<div class="file-meta">' + pdf.numPages + ' page' + (pdf.numPages > 1 ? 's' : '') + '</div></div>' +
+            '</div>';
+          return;
+        }
+
+        let text = '';
+        if (category === 'text') {
+          text = await readTextFile(file);
+        } else if (category === 'docx') {
+          text = await extractDocxText(file);
+        } else if (category === 'pptx') {
+          text = await extractPptxText(file);
+        }
+
+        pendingFileText = text;
+        pendingFileName = file.name;
+
+        const charCount = text.length.toLocaleString();
+        const sizeKB = (file.size / 1024).toFixed(1);
+        wrap.innerHTML =
+          '<div class="file-preview">' +
+          '<span class="file-icon">' + icon + '</span>' +
+          '<div class="file-info"><div class="file-name">' + escHtml(file.name) + '</div>' +
+          '<div class="file-meta">' + charCount + ' chars · ' + sizeKB + ' KB</div></div>' +
+          '<button class="thumb-remove" onclick="removeFile()" data-testid="remove-img-btn">✕</button>' +
+          '</div>';
+      } catch (err) {
+        console.error('File processing failed:', err);
+        showToast('Failed to read file — ' + err.message, 4000);
+        wrap.innerHTML = '';
+      }
     };
 
-    window.removeImg = () => {
+    window.removeFile = () => {
       pendingB64 = null;
       pendingImgBuffer = null;
+      pendingFileText = null;
+      pendingFileName = null;
+      window.__pendingPDFFile = null;
       document.getElementById('img-preview-wrap').innerHTML = '';
     };
+
+    // Keep old name working
+    window.removeImg = window.removeFile;
 
     // == Input helpers ==
     window.ar = ta => {
@@ -1272,12 +1554,17 @@ self.onmessage = async (e) => {
       if (busy || !ready) return;
       const ta = document.getElementById('prompt');
       const text = ta.value.trim();
-      if (!text && !pendingB64) return;
+      const fileText = pendingFileText;
+      const fileName = pendingFileName;
+      const isPDF = pendingB64 === '__PDF__';
+      const pdfFile = window.__pendingPDFFile;
+
+      if (!text && !pendingB64 && !fileText) return;
 
       document.getElementById('empty')?.remove();
       busy = true; sbtn.disabled = true;
 
-      const imgDataUrl = pendingB64;
+      const imgDataUrl = (pendingB64 && pendingB64 !== '__PDF__') ? pendingB64 : null;
       const imgBuffer = pendingImgBuffer;
 
       // --- User bubble ---
@@ -1285,19 +1572,113 @@ self.onmessage = async (e) => {
       uDiv.className = 'msg user';
       let userHtml = '<div class="bubble">';
       if (imgDataUrl) userHtml += '<img class="msg-img" src="' + imgDataUrl + '"/>';
-      userHtml += escHtml(text || (imgDataUrl ? 'Describe this image.' : '')) + '</div>';
+      if (fileName && !imgDataUrl) {
+        userHtml += '<div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">📎 ' + escHtml(fileName) + '</div>';
+      }
+      userHtml += escHtml(text || (imgDataUrl ? 'Describe this image.' : (fileName ? 'Analyze this file.' : ''))) + '</div>';
       uDiv.innerHTML = userHtml;
       chat.appendChild(uDiv);
 
       ta.value = ''; ta.style.height = 'auto';
-      removeImg();
+      removeFile();
       chat.scrollTop = chat.scrollHeight;
 
-      // --- OCR Pipeline (when image is present) ---
+      // --- Handle text-based files (skip OCR entirely) ---
       let ocrText = '';
       let useVision = false;
       let pipelineEl = null;
 
+      if (fileText) {
+        // Text/DOCX/PPTX — inject file content directly
+        pipelineEl = createPipelineWrap();
+        chat.appendChild(pipelineEl);
+        addStep(pipelineEl, 'ocr', 'File loaded — ' + fileText.length.toLocaleString() + ' characters', 'done');
+        addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
+        chat.scrollTop = chat.scrollHeight;
+
+        const req = text || 'Analyze this document and provide a summary.';
+        const userContent = '[Document: ' + (fileName || 'file') + ']\n' + fileText + '\n\n[User request]: ' + req;
+        messages.push({ role: 'user', content: userContent });
+
+        const conversation = messages.map(m => ({ role: m.role, content: m.content }));
+        const full = [{ role: 'system', content: SYSTEM }, ...conversation];
+
+        // Jump to generation (skip OCR/vision sections)
+        await runGeneration(full, null, false, pipelineEl, null);
+        return;
+      }
+
+      if (isPDF && pdfFile) {
+        // Multi-page PDF — render all pages, OCR each
+        pipelineEl = createPipelineWrap();
+        chat.appendChild(pipelineEl);
+
+        const stepLabel = ocrInitialized
+          ? 'Processing PDF...'
+          : 'Initializing OCR engine...';
+        const ocrStep = addStep(pipelineEl, 'ocr', stepLabel, 'active');
+        if (!ocrInitialized) ocrStep.classList.add('ocr-init-status');
+        chat.scrollTop = chat.scrollHeight;
+
+        try {
+          const pdfResult = await renderPDFPages(pdfFile, pipelineEl);
+          ocrText = pdfResult.text;
+          const conf = Math.round(pdfResult.confidence);
+          const firstImg = pdfResult.firstPageDataUrl;
+          const firstBuf = pdfResult.firstPageBuffer;
+
+          if (ocrText.length > 20 && conf >= 55) {
+            updateStep(pipelineEl, 'ocr',
+              'PDF OCR complete — ' + pdfResult.numPages + ' pages, ' + ocrText.length + ' chars (' + conf + '% conf)', 'done');
+            addOCRPreview(pipelineEl, ocrText);
+            useVision = false;
+          } else if (ocrText.length > 20 && conf >= 35) {
+            updateStep(pipelineEl, 'ocr',
+              'PDF OCR low confidence (' + conf + '%) — using vision assist', 'warn');
+            addOCRPreview(pipelineEl, ocrText);
+            useVision = true;
+          } else {
+            updateStep(pipelineEl, 'ocr', 'Minimal text in PDF — using vision mode', 'warn');
+            useVision = true;
+            ocrText = '';
+          }
+
+          addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
+          chat.scrollTop = chat.scrollHeight;
+
+          // Build message
+          const req = text || 'Analyze this PDF document.';
+          let userContent;
+          if (ocrText.length > 20 && !useVision) {
+            userContent = '[Text extracted from PDF via OCR (' + pdfResult.numPages + ' pages)]:\n' + ocrText + '\n\n[User request]: ' + req;
+          } else if (ocrText.length > 20 && useVision) {
+            userContent = '[OCR text from PDF (low confidence, verify with image)]:\n' + ocrText + '\n\n[User request]: ' + req;
+          } else {
+            userContent = req;
+          }
+
+          messages.push({ role: 'user', content: userContent, imageDataUrl: useVision ? firstImg : undefined });
+
+          const conversation = messages.map((m, i) => {
+            if (i === messages.length - 1 && m.role === 'user' && useVision && firstImg) {
+              return { role: 'user', content: [{ type: 'image' }, { type: 'text', text: m.content }] };
+            }
+            return { role: m.role, content: m.content };
+          });
+          const full = [{ role: 'system', content: SYSTEM }, ...conversation];
+
+          await runGeneration(full, useVision ? firstBuf : null, useVision, pipelineEl, useVision ? firstImg : null);
+          return;
+        } catch (err) {
+          console.error('PDF processing failed:', err);
+          updateStep(pipelineEl, 'ocr', 'PDF processing failed', 'warn');
+          addStep(pipelineEl, 'ai', 'Error: ' + err.message, 'warn');
+          busy = false; sbtn.disabled = false;
+          return;
+        }
+      }
+
+      // --- Image pipeline (existing OCR → vision flow) ---
       if (imgDataUrl) {
         pipelineEl = createPipelineWrap();
         chat.appendChild(pipelineEl);
@@ -1325,12 +1706,11 @@ self.onmessage = async (e) => {
               updateStep(pipelineEl, 'ocr',
                 'Low OCR confidence (' + conf + '%) — using vision + OCR together', 'warn');
               addOCRPreview(pipelineEl, ocrText);
-              // Use vision mode but also pass OCR text as context
               useVision = true;
             } else {
               updateStep(pipelineEl, 'ocr', 'Minimal text detected — using vision mode', 'warn');
               useVision = true;
-              ocrText = ''; // discard garbage OCR
+              ocrText = '';
             }
           } catch (err) {
             console.error('OCR error:', err);
@@ -1348,15 +1728,13 @@ self.onmessage = async (e) => {
         chat.scrollTop = chat.scrollHeight;
       }
 
-      // --- Build messages ---
+      // --- Build messages for image/text-only ---
       const userContent = (() => {
         if (imgDataUrl && ocrText.length > 20 && !useVision) {
-          // High confidence OCR — pass full text
           const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
           return '[Text extracted from uploaded image via OCR]:\n' + ocrText + '\n\n[User request]: ' + req;
         }
         if (imgDataUrl && ocrText.length > 20 && useVision) {
-          // Low confidence OCR + vision — pass both
           const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
           return '[OCR text (low confidence, verify with image)]:\n' + ocrText + '\n\n[User request]: ' + req;
         }
@@ -1374,6 +1752,11 @@ self.onmessage = async (e) => {
 
       const full = [{ role: 'system', content: SYSTEM }, ...conversation];
 
+      await runGeneration(full, useVision ? imgBuffer : null, useVision, pipelineEl, imgDataUrl);
+    };
+
+    // == Generation engine (shared by all send paths) ==
+    async function runGeneration(full, imgBuffer, useVision, pipelineEl, imgDataUrl) {
       // --- Assistant bubble ---
       const aDiv = document.createElement('div');
       aDiv.className = 'msg assistant';
@@ -1389,30 +1772,24 @@ self.onmessage = async (e) => {
       let fullText = '', rawText = '', toks = 0, t0 = Date.now();
       let inThink = false;
 
-      // Filter out <think>...</think> blocks from streamed tokens
       function filterThinking(newToken) {
         rawText += newToken;
-        // Check for opening <think> tag
         if (rawText.includes('<think>') && !rawText.includes('</think>')) {
           inThink = true;
-          return null; // suppress
+          return null;
         }
-        // Check for closing </think> tag
         if (inThink && rawText.includes('</think>')) {
           inThink = false;
           const afterThink = rawText.split('</think>').pop();
           fullText = afterThink.trim();
           return fullText;
         }
-        if (inThink) return null; // still in thinking block
-        // No thinking tags - pass through
+        if (inThink) return null;
         fullText += newToken;
         return fullText;
       }
 
-      // --- Generate via worker or main thread ---
       if (window.__mainThreadMode) {
-        // Fallback: main thread generation
         try {
           const proc = window.__mtProc;
           const mdl = window.__mtModel;
@@ -1425,7 +1802,7 @@ self.onmessage = async (e) => {
 
           let inputs;
           if (imgBuffer && useVision) {
-            const blob = new Blob([imgBuffer], { type: 'image/jpeg' });
+            const blob = new Blob([imgBuffer], { type: 'image/png' });
             const rawImg = await RI.fromBlob(blob);
             inputs = await proc(promptText, [rawImg], { return_tensors: 'pt' });
           } else {
@@ -1456,7 +1833,7 @@ self.onmessage = async (e) => {
 
           cur.remove();
           if (pipelineEl) updateStep(pipelineEl, 'ai', 'AI processing complete', 'done');
-          finishGeneration(fullText, imgDataUrl);
+          finishGeneration(fullText);
         } catch (err) {
           cur.remove();
           bub.textContent = 'Error: ' + err.message;
@@ -1465,58 +1842,61 @@ self.onmessage = async (e) => {
           busy = false; sbtn.disabled = false;
         }
       } else {
-        // Worker-based generation
-        const genHandler = (e) => {
-          const { type: t } = e.data;
+        return new Promise((resolve) => {
+          const genHandler = (e) => {
+            const { type: t } = e.data;
 
-          if (t === 'token') {
-            toks++;
-            const display = filterThinking(e.data.text);
-            if (display !== null) {
-              bub.textContent = display;
-              bub.appendChild(cur);
-              chat.scrollTop = chat.scrollHeight;
+            if (t === 'token') {
+              toks++;
+              const display = filterThinking(e.data.text);
+              if (display !== null) {
+                bub.textContent = display;
+                bub.appendChild(cur);
+                chat.scrollTop = chat.scrollHeight;
+              }
+              updateStats(toks, t0);
             }
-            updateStats(toks, t0);
+
+            if (t === 'done') {
+              worker.removeEventListener('message', genHandler);
+              cur.remove();
+              if (pipelineEl) updateStep(pipelineEl, 'ai', 'AI processing complete', 'done');
+              finishGeneration(fullText);
+              resolve();
+            }
+
+            if (t === 'error') {
+              worker.removeEventListener('message', genHandler);
+              cur.remove();
+              bub.textContent = 'Error: ' + e.data.message;
+              bub.style.color = 'var(--red)';
+              if (pipelineEl) updateStep(pipelineEl, 'ai', 'Processing failed', 'warn');
+              busy = false; sbtn.disabled = false;
+              console.error('Generation error:', e.data.message);
+              resolve();
+            }
+          };
+
+          worker.addEventListener('message', genHandler);
+
+          const transferables = [];
+          let bufferToSend = null;
+          if (imgBuffer && useVision) {
+            bufferToSend = imgBuffer.slice(0);
+            transferables.push(bufferToSend);
           }
 
-          if (t === 'done') {
-            worker.removeEventListener('message', genHandler);
-            cur.remove();
-            if (pipelineEl) updateStep(pipelineEl, 'ai', 'AI processing complete', 'done');
-            finishGeneration(fullText, imgDataUrl);
-          }
-
-          if (t === 'error') {
-            worker.removeEventListener('message', genHandler);
-            cur.remove();
-            bub.textContent = 'Error: ' + e.data.message;
-            bub.style.color = 'var(--red)';
-            if (pipelineEl) updateStep(pipelineEl, 'ai', 'Processing failed', 'warn');
-            busy = false; sbtn.disabled = false;
-            console.error('Generation error:', e.data.message);
-          }
-        };
-
-        worker.addEventListener('message', genHandler);
-
-        const transferables = [];
-        let bufferToSend = null;
-        if (imgBuffer && useVision) {
-          bufferToSend = imgBuffer.slice(0); // copy so we can transfer
-          transferables.push(bufferToSend);
-        }
-
-        worker.postMessage({
-          type: 'generate',
-          data: {
-            conversation: full,
-            imageBuffer: bufferToSend,
-            useVision,
-          },
-        }, transferables);
+          worker.postMessage({
+            type: 'generate',
+            data: {
+              conversation: full,
+              imageBuffer: bufferToSend,
+              useVision,
+            },
+          }, transferables);
+        });
       }
-    };
+    }
 
     function updateStats(toks, t0) {
       const secs = (Date.now() - t0) / 1000;
@@ -1525,7 +1905,7 @@ self.onmessage = async (e) => {
       document.getElementById('stat-time').textContent = secs.toFixed(1) + 's';
     }
 
-    function finishGeneration(text, imgDataUrl) {
+    function finishGeneration(text) {
       messages.push({ role: 'assistant', content: text });
       saveHistory();
       busy = false;
