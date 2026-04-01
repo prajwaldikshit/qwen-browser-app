@@ -785,9 +785,6 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
-  <!-- Tesseract.js v5 for OCR pipeline -->
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-
   <!-- PDF.js for rendering PDF pages to images -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.min.mjs" type="module"></script>
   <script type="module">
@@ -919,9 +916,7 @@ self.onmessage = async (e) => {
     let worker = null;
     let activeDevice = 'unknown';
 
-    // OCR state
-    let ocrWorker = null;
-    let ocrInitialized = false;
+
 
     // == DOM ==
     const chat = document.getElementById('chat');
@@ -971,41 +966,69 @@ self.onmessage = async (e) => {
     function getDtypeConfig(device) {
       if (device === 'webgpu') {
         return {
-          embed_tokens: 'q4f16',
-          vision_encoder: 'q4f16',
-          decoder_model_merged: 'q4f16',
+          embed_tokens: 'q4',
+          vision_encoder: 'q4',
+          decoder_model_merged: 'q4',
         };
       }
       // WASM fallback
       return {
-        embed_tokens: 'fp16',
-        vision_encoder: 'fp16',
+        embed_tokens: 'q4',
+        vision_encoder: 'q4',
         decoder_model_merged: 'q4',
       };
     }
 
-    // == OCR Pipeline ==
-    async function getOCRWorker() {
-      if (ocrWorker) return ocrWorker;
-      ocrWorker = await window.Tesseract.createWorker('eng+hin+mar', 1, {
-        logger: (info) => {
-          if (info.status === 'loading language traineddata' && info.progress != null) {
-            const pipeEl = document.querySelector('.pipeline-wrap .ocr-init-status');
-            if (pipeEl) {
-              pipeEl.querySelector('span:last-child').textContent =
-                'Downloading OCR data... ' + Math.round(info.progress * 100) + '%';
-            }
-          }
-        },
-      });
-      ocrInitialized = true;
-      return ocrWorker;
-    }
+    // == Multi-Page PDF Text Extraction (PDF.js native) ==
+    async function extractPDFText(file, pipelineEl) {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const numPages = pdf.numPages;
+      let allText = '';
+      let firstPageDataUrl = null;
+      let firstPageBuffer = null;
 
-    async function runOCR(dataUrl) {
-      const w = await getOCRWorker();
-      const { data } = await w.recognize(dataUrl);
-      return { text: data.text.trim(), confidence: data.confidence };
+      if (pipelineEl) {
+        updateStep(pipelineEl, 'extract',
+          'Extracting text from PDF \u2014 ' + numPages + ' page' + (numPages > 1 ? 's' : '') + '...', 'active');
+      }
+
+      for (let i = 1; i <= numPages; i++) {
+        const page = await pdf.getPage(i);
+
+        // Render first page for vision fallback
+        if (i === 1) {
+          const scale = 2;
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          firstPageDataUrl = canvas.toDataURL('image/png');
+          const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+          firstPageBuffer = await blob.arrayBuffer();
+        }
+
+        // Extract embedded text via PDF.js
+        const textContent = await page.getTextContent();
+        const pageText = textContent.items.map(item => item.str).join(' ').trim();
+        if (pageText.length > 0) {
+          allText += (allText ? '\n\n--- Page ' + i + ' ---\n' : '') + pageText;
+        }
+
+        if (pipelineEl) {
+          updateStep(pipelineEl, 'extract',
+            'Extracting text \u2014 page ' + i + '/' + numPages, 'active');
+        }
+      }
+
+      return {
+        text: allText.trim(),
+        firstPageDataUrl,
+        firstPageBuffer,
+        numPages,
+      };
     }
 
     // == File Category Detection ==
@@ -1032,13 +1055,12 @@ self.onmessage = async (e) => {
       if (ext === 'pptx' || file.type.includes('presentationml')) return 'pptx';
       if (ext === 'doc' || ext === 'ppt') return 'unsupported';
       if (TEXT_EXTENSIONS.has(ext) || file.type.startsWith('text/')) return 'text';
-      // Default: try as text
       return 'text';
     }
 
     function getFileIcon(category) {
-      const icons = { text: '📄', pdf: '📑', docx: '📝', pptx: '📊', image: '🖼️' };
-      return icons[category] || '📎';
+      const icons = { text: '\ud83d\udcc4', pdf: '\ud83d\udcd1', docx: '\ud83d\udcdd', pptx: '\ud83d\udcca', image: '\ud83d\uddbc\ufe0f' };
+      return icons[category] || '\ud83d\udcce';
     }
 
     // == Text File Reader ==
@@ -1063,7 +1085,6 @@ self.onmessage = async (e) => {
       const arrayBuffer = await file.arrayBuffer();
       const zip = await JSZip.loadAsync(arrayBuffer);
       const slideTexts = [];
-      // Slides are in ppt/slides/slide1.xml, slide2.xml, etc.
       const slideFiles = Object.keys(zip.files)
         .filter(n => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
         .sort((a, b) => {
@@ -1073,7 +1094,6 @@ self.onmessage = async (e) => {
         });
       for (const slidePath of slideFiles) {
         const xml = await zip.files[slidePath].async('string');
-        // Extract all text from <a:t> tags
         const texts = [];
         xml.replace(/<a:t[^>]*>([^<]*)<\/a:t>/g, (_, t) => { texts.push(t); });
         if (texts.length > 0) {
@@ -1081,69 +1101,8 @@ self.onmessage = async (e) => {
           slideTexts.push('--- Slide ' + slideNum + ' ---\n' + texts.join(' '));
         }
       }
-      return slideTexts.join('\n\n');
     }
 
-    // == Multi-Page PDF Rendering + OCR ==
-    async function renderPDFPages(file, pipelineEl) {
-      const arrayBuffer = await file.arrayBuffer();
-      const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      const numPages = pdf.numPages;
-      let allOcrText = '';
-      let totalConf = 0;
-      let firstPageDataUrl = null;
-      let firstPageBuffer = null;
-
-      if (pipelineEl) {
-        updateStep(pipelineEl, 'ocr',
-          'Processing PDF — ' + numPages + ' page' + (numPages > 1 ? 's' : '') + '...', 'active');
-      }
-
-      for (let i = 1; i <= numPages; i++) {
-        const page = await pdf.getPage(i);
-        const scale = 2;
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        const dataUrl = canvas.toDataURL('image/png');
-
-        if (i === 1) {
-          firstPageDataUrl = dataUrl;
-          const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-          firstPageBuffer = await blob.arrayBuffer();
-        }
-
-        // Run OCR on this page
-        if (typeof window.Tesseract !== 'undefined') {
-          try {
-            const result = await runOCR(dataUrl);
-            if (result.text.length > 5) {
-              allOcrText += (allOcrText ? '\n\n--- Page ' + i + ' ---\n' : '') + result.text;
-              totalConf += result.confidence;
-            }
-          } catch (e) {
-            console.warn('OCR failed on page ' + i + ':', e);
-          }
-        }
-
-        if (pipelineEl) {
-          updateStep(pipelineEl, 'ocr',
-            'Processing PDF — page ' + i + '/' + numPages + ' done', 'active');
-        }
-      }
-
-      const avgConf = numPages > 0 ? totalConf / numPages : 0;
-      return {
-        text: allOcrText.trim(),
-        confidence: avgConf,
-        firstPageDataUrl,
-        firstPageBuffer,
-        numPages,
-      };
-    }
 
     // == Pipeline UI Helpers ==
     function createPipelineWrap() {
@@ -1609,142 +1568,79 @@ self.onmessage = async (e) => {
       }
 
       if (isPDF && pdfFile) {
-        // Multi-page PDF — render all pages, OCR each
+        // Multi-page PDF — extract text with PDF.js native text layer
         pipelineEl = createPipelineWrap();
         chat.appendChild(pipelineEl);
-
-        const stepLabel = ocrInitialized
-          ? 'Processing PDF...'
-          : 'Initializing OCR engine...';
-        const ocrStep = addStep(pipelineEl, 'ocr', stepLabel, 'active');
-        if (!ocrInitialized) ocrStep.classList.add('ocr-init-status');
+        addStep(pipelineEl, 'extract', 'Extracting text from PDF...', 'active');
         chat.scrollTop = chat.scrollHeight;
 
         try {
-          const pdfResult = await renderPDFPages(pdfFile, pipelineEl);
-          ocrText = pdfResult.text;
-          const conf = Math.round(pdfResult.confidence);
+          const pdfResult = await extractPDFText(pdfFile, pipelineEl);
+          const extractedText = pdfResult.text;
           const firstImg = pdfResult.firstPageDataUrl;
           const firstBuf = pdfResult.firstPageBuffer;
 
-          if (ocrText.length > 20 && conf >= 55) {
-            updateStep(pipelineEl, 'ocr',
-              'PDF OCR complete — ' + pdfResult.numPages + ' pages, ' + ocrText.length + ' chars (' + conf + '% conf)', 'done');
-            addOCRPreview(pipelineEl, ocrText);
-            useVision = false;
-          } else if (ocrText.length > 20 && conf >= 35) {
-            updateStep(pipelineEl, 'ocr',
-              'PDF OCR low confidence (' + conf + '%) — using vision assist', 'warn');
-            addOCRPreview(pipelineEl, ocrText);
-            useVision = true;
+          if (extractedText.length > 20) {
+            // PDF has selectable text — use it directly
+            updateStep(pipelineEl, 'extract',
+              'Extracted ' + extractedText.length.toLocaleString() + ' chars from ' + pdfResult.numPages + ' pages', 'done');
+            addOCRPreview(pipelineEl, extractedText);
+
+            addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
+            chat.scrollTop = chat.scrollHeight;
+
+            const req = text || 'Analyze this PDF document.';
+            const userContent = '[Text from PDF (' + pdfResult.numPages + ' pages)]:\n' + extractedText + '\n\n[User request]: ' + req;
+            messages.push({ role: 'user', content: userContent });
+
+            const conversation = messages.map(m => ({ role: m.role, content: m.content }));
+            const full = [{ role: 'system', content: SYSTEM }, ...conversation];
+            await runGeneration(full, null, false, pipelineEl, null);
           } else {
-            updateStep(pipelineEl, 'ocr', 'Minimal text in PDF — using vision mode', 'warn');
-            useVision = true;
-            ocrText = '';
+            // Scanned PDF (no selectable text) — use vision on first page
+            updateStep(pipelineEl, 'extract', 'No selectable text — using vision mode', 'warn');
+
+            addStep(pipelineEl, 'ai', 'Processing with AI (vision)...', 'active');
+            chat.scrollTop = chat.scrollHeight;
+
+            const req = text || 'Analyze this PDF document.';
+            messages.push({ role: 'user', content: req, imageDataUrl: firstImg });
+
+            const conversation = messages.map((m, i) => {
+              if (i === messages.length - 1 && m.role === 'user' && firstImg) {
+                return { role: 'user', content: [{ type: 'image' }, { type: 'text', text: m.content }] };
+              }
+              return { role: m.role, content: m.content };
+            });
+            const full = [{ role: 'system', content: SYSTEM }, ...conversation];
+            await runGeneration(full, firstBuf, true, pipelineEl, firstImg);
           }
-
-          addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
-          chat.scrollTop = chat.scrollHeight;
-
-          // Build message
-          const req = text || 'Analyze this PDF document.';
-          let userContent;
-          if (ocrText.length > 20 && !useVision) {
-            userContent = '[Text extracted from PDF via OCR (' + pdfResult.numPages + ' pages)]:\n' + ocrText + '\n\n[User request]: ' + req;
-          } else if (ocrText.length > 20 && useVision) {
-            userContent = '[OCR text from PDF (low confidence, verify with image)]:\n' + ocrText + '\n\n[User request]: ' + req;
-          } else {
-            userContent = req;
-          }
-
-          messages.push({ role: 'user', content: userContent, imageDataUrl: useVision ? firstImg : undefined });
-
-          const conversation = messages.map((m, i) => {
-            if (i === messages.length - 1 && m.role === 'user' && useVision && firstImg) {
-              return { role: 'user', content: [{ type: 'image' }, { type: 'text', text: m.content }] };
-            }
-            return { role: m.role, content: m.content };
-          });
-          const full = [{ role: 'system', content: SYSTEM }, ...conversation];
-
-          await runGeneration(full, useVision ? firstBuf : null, useVision, pipelineEl, useVision ? firstImg : null);
           return;
         } catch (err) {
           console.error('PDF processing failed:', err);
-          updateStep(pipelineEl, 'ocr', 'PDF processing failed', 'warn');
+          updateStep(pipelineEl, 'extract', 'PDF processing failed', 'warn');
           addStep(pipelineEl, 'ai', 'Error: ' + err.message, 'warn');
           busy = false; sbtn.disabled = false;
           return;
         }
       }
 
-      // --- Image pipeline (existing OCR → vision flow) ---
+      // --- Image pipeline (direct vision, no OCR) ---
       if (imgDataUrl) {
         pipelineEl = createPipelineWrap();
         chat.appendChild(pipelineEl);
-
-        if (typeof window.Tesseract !== 'undefined') {
-          const stepLabel = ocrInitialized
-            ? 'Extracting text from image...'
-            : 'Initializing OCR engine...';
-
-          const ocrStep = addStep(pipelineEl, 'ocr', stepLabel, 'active');
-          if (!ocrInitialized) ocrStep.classList.add('ocr-init-status');
-          chat.scrollTop = chat.scrollHeight;
-
-          try {
-            const result = await runOCR(imgDataUrl);
-            ocrText = result.text;
-            const conf = Math.round(result.confidence);
-
-            if (ocrText.length > 20 && conf >= 55) {
-              updateStep(pipelineEl, 'ocr',
-                'OCR complete — ' + ocrText.length + ' chars (' + conf + '% confidence)', 'done');
-              addOCRPreview(pipelineEl, ocrText);
-              useVision = false;
-            } else if (ocrText.length > 20 && conf >= 35) {
-              updateStep(pipelineEl, 'ocr',
-                'Low OCR confidence (' + conf + '%) — using vision + OCR together', 'warn');
-              addOCRPreview(pipelineEl, ocrText);
-              useVision = true;
-            } else {
-              updateStep(pipelineEl, 'ocr', 'Minimal text detected — using vision mode', 'warn');
-              useVision = true;
-              ocrText = '';
-            }
-          } catch (err) {
-            console.error('OCR error:', err);
-            updateStep(pipelineEl, 'ocr', 'OCR failed — using vision mode', 'warn');
-            useVision = true;
-          }
-        } else {
-          pipelineEl = createPipelineWrap();
-          chat.appendChild(pipelineEl);
-          addStep(pipelineEl, 'ocr', 'OCR not loaded — using vision mode', 'warn');
-          useVision = true;
-        }
-
-        addStep(pipelineEl, 'ai', 'Processing with AI...', 'active');
+        addStep(pipelineEl, 'ai', 'Processing image with AI vision...', 'active');
         chat.scrollTop = chat.scrollHeight;
+        useVision = true;
       }
 
-      // --- Build messages for image/text-only ---
-      const userContent = (() => {
-        if (imgDataUrl && ocrText.length > 20 && !useVision) {
-          const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
-          return '[Text extracted from uploaded image via OCR]:\n' + ocrText + '\n\n[User request]: ' + req;
-        }
-        if (imgDataUrl && ocrText.length > 20 && useVision) {
-          const req = text || 'Translate all the text in this document to English. Preserve the structure and formatting of the original document.';
-          return '[OCR text (low confidence, verify with image)]:\n' + ocrText + '\n\n[User request]: ' + req;
-        }
-        return text || 'Describe this image in detail.';
-      })();
+      // --- Build messages ---
+      const userContent = text || (imgDataUrl ? 'Describe this image in detail.' : '');
 
       messages.push({ role: 'user', content: userContent, imageDataUrl: imgDataUrl || undefined });
 
       const conversation = messages.map((m, i) => {
-        if (i === messages.length - 1 && m.role === 'user' && imgDataUrl && useVision) {
+        if (i === messages.length - 1 && m.role === 'user' && imgDataUrl) {
           return { role: 'user', content: [{ type: 'image' }, { type: 'text', text: m.content }] };
         }
         return { role: m.role, content: m.content };
